@@ -1879,12 +1879,6 @@ func (tf *transformer) useAllImports(file *ast.File) {
 	}
 }
 
-// gobind reads exported names of the module being bound. Obfuscating them
-// makes the generated bindings refer to names that no longer exist.
-func skipExportedForGoMobile(lpkg *listedPackage, name string) bool {
-	return os.Getenv(garbleOgGo) != "" && lpkg.Module != nil && lpkg.Module.Main && token.IsExported(name)
-}
-
 // obfuscatedObjectName returns obj's obfuscated name and whether it is obfuscated
 // at all. It is the single source of truth for garble's name obfuscation, used by
 // transformGoFile to rewrite identifiers and by "garble map" to report names.
@@ -1902,9 +1896,6 @@ func (tf *transformer) obfuscatedObjectName(obj types.Object) (string, bool) {
 		if err != nil {
 			panic(err)
 		}
-		if skipExportedForGoMobile(lpkg, name) {
-			return "", false
-		}
 		newName := methodName(lpkg, name)
 		return newName, newName != name
 	}
@@ -1917,9 +1908,6 @@ func (tf *transformer) obfuscatedObjectName(obj types.Object) (string, bool) {
 	}
 	if !lpkg.toObfuscate() {
 		return "", false // we're not obfuscating this package
-	}
-	if skipExportedForGoMobile(lpkg, name) {
-		return "", false
 	}
 	if isToolchainNameDependency(path, name) {
 		return "", false
