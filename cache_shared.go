@@ -347,6 +347,9 @@ type listedPackage struct {
 type listedModule struct {
 	Path    string
 	Version string
+	// Main is set by `go list` for the module being built. gobind reads that
+	// module's exported names, so gomobile builds leave them unobfuscated.
+	Main bool
 }
 
 // baseImportPath returns the package's import path without the " [pkg.test]"

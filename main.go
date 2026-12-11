@@ -114,7 +114,7 @@ var booleanFlags = map[string]bool{
 }
 
 var flagSet = flag.NewFlagSet("garble", flag.ExitOnError)
-var rxGarbleFlag = regexp.MustCompile(`-(?:literals|tiny|debug|debugdir|seed|wordlist)(?:$|=)`)
+var rxGarbleFlag = regexp.MustCompile(`-(?:literals|tiny|debug|debugdir|seed|wordlist|mobile)(?:$|=)`)
 
 var (
 	flagLiterals bool
@@ -125,6 +125,7 @@ var (
 	flagWordList string
 	// TODO(pagran): in the future, when control flow obfuscation will be stable migrate to flag
 	flagControlFlow = os.Getenv("GARBLE_EXPERIMENTAL_CONTROLFLOW") == "1"
+	flagMobile      bool
 
 	// Presumably OK to share fset across packages.
 	fset = token.NewFileSet()
@@ -140,6 +141,7 @@ func init() {
 	flagSet.BoolVar(&flagDebug, "debug", false, "Print debug logs to stderr")
 	flagSet.StringVar(&flagDebugDir, "debugdir", "", "Write source and obfuscated trees to a directory, e.g. -debugdir=out")
 	flagSet.Var(&flagSeed, "seed", "Provide a base64-encoded seed, e.g. -seed=o9WDTZ4CN4w\nFor a random seed, provide -seed=random")
+	flagSet.BoolVar(&flagMobile, "mobile", false, "Use gomobile with 'bind' to create a mobile library")
 }
 
 func main() {
@@ -189,6 +191,11 @@ func main() {
 	flagSet.Parse(os.Args[1:])
 	log.SetPrefix("[garble] ")
 	log.SetFlags(0) // no timestamps, as they aren't very useful
+	// gomobile reinvokes this binary as "go" and does not repeat garble's flags.
+	if err := loadFlagsFromEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to parse flags from env. flags from env: %s\n", os.Getenv(flagsEnvVar))
+		os.Exit(1)
+	}
 	if flagDebug {
 		// TODO: cover this in the tests.
 		log.SetOutput(&uniqueLineWriter{out: os.Stderr})
@@ -209,6 +216,10 @@ func main() {
 	if flagSeed.random {
 		fmt.Fprintf(os.Stderr, "-seed chosen at random: %s\n", base64.RawStdEncoding.EncodeToString(flagSeed.bytes))
 	}
+	// gomobile calls this copy as "go". Commands other than build must reach the real go.
+	if executableName := filepath.Base(os.Args[0]); executableName == "go" && isPassThroughCommand(args[0]) {
+		os.Exit(redirectToOgGo(os.Args[1:]))
+	}
 	if err := mainErr(args); err != nil {
 		if code, ok := err.(errJustExit); ok {
 			os.Exit(int(code))
@@ -224,6 +235,10 @@ func (e errJustExit) Error() string { return fmt.Sprintf("exit: %d", e) }
 
 func mainErr(args []string) error {
 	command, args := args[0], args[1:]
+
+	// "garble mobile" put a garble binary named "go" first on PATH. Drop it
+	// before we look up go, or the next invocation loops.
+	resetPath()
 
 	// Catch users reaching for `go build -toolexec=garble`.
 	if command != "toolexec" && len(args) == 1 && args[0] == "-V=full" {
@@ -285,6 +300,35 @@ func mainErr(args []string) error {
 			return err
 		}
 		return restoreDebugDirFromCache()
+
+	case "mobile":
+		if _, err := exec.LookPath("gomobile"); err != nil {
+			return errors.New("gomobile not found in PATH. See https://pkg.go.dev/golang.org/x/mobile/cmd/gomobile for installation instructions.")
+		}
+		if _, err := exec.LookPath("gobind"); err != nil {
+			return errors.New("gobind not found in PATH. See https://pkg.go.dev/golang.org/x/mobile/cmd/gomobile for installation instructions.")
+		}
+		binDir, err := copyGarbleToTempDirAsGo()
+		if err != nil {
+			return fmt.Errorf("failed to copy garble to temp dir as go: %w", err)
+		}
+		defer os.RemoveAll(binDir)
+		goBinaryPath, err := exec.LookPath("go")
+		if err != nil {
+			return errors.New("go not found in PATH")
+		}
+		// Read back when this copy is invoked as "go" for a non-build command.
+		os.Setenv(garbleOgGo, goBinaryPath)
+		if err := prependToPath(binDir); err != nil {
+			return fmt.Errorf("unable to modify PATH env var: %w", err)
+		}
+		if err := saveFlagsToEnv(); err != nil {
+			return errors.New("failed to save flags to env")
+		}
+		cmd := exec.Command("gomobile", args...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
 
 	case "toolexec":
 		methodNamesFile := ""
@@ -926,6 +970,7 @@ Similarly, to combine garble flags and Go build flags:
 The following commands are supported:
 
 	build          replace "go build"
+	mobile         replace "gomobile"
 	install        replace "go install"
 	test           replace "go test"
 	run            replace "go run"

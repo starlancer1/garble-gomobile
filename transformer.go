@@ -1243,7 +1243,13 @@ func (tf *transformer) transformCompile(args []string) ([]string, error) {
 
 	// We will force the linker to drop DWARF via -w, so don't spend time
 	// generating it.
-	flags = append(flags, "-dwarf=false")
+	//
+	// GARBLE_KEEP_SYMBOLS=1 opts out: keep DWARF so an unstripped, still
+	// name-obfuscated build can be produced (e.g. for a Play Console native
+	// debug-symbols upload). The shipping artifact must be stripped separately.
+	if os.Getenv("GARBLE_KEEP_SYMBOLS") != "1" {
+		flags = append(flags, "-dwarf=false")
+	}
 
 	// The Go file paths given to the compiler are always absolute paths.
 	files, err := parseFiles(tf.curPkg, "", paths)
@@ -1873,6 +1879,12 @@ func (tf *transformer) useAllImports(file *ast.File) {
 	}
 }
 
+// gobind reads exported names of the module being bound. Obfuscating them
+// makes the generated bindings refer to names that no longer exist.
+func skipExportedForGoMobile(lpkg *listedPackage, name string) bool {
+	return os.Getenv(garbleOgGo) != "" && lpkg.Module != nil && lpkg.Module.Main && token.IsExported(name)
+}
+
 // obfuscatedObjectName returns obj's obfuscated name and whether it is obfuscated
 // at all. It is the single source of truth for garble's name obfuscation, used by
 // transformGoFile to rewrite identifiers and by "garble map" to report names.
@@ -1890,6 +1902,9 @@ func (tf *transformer) obfuscatedObjectName(obj types.Object) (string, bool) {
 		if err != nil {
 			panic(err)
 		}
+		if skipExportedForGoMobile(lpkg, name) {
+			return "", false
+		}
 		newName := methodName(lpkg, name)
 		return newName, newName != name
 	}
@@ -1902,6 +1917,9 @@ func (tf *transformer) obfuscatedObjectName(obj types.Object) (string, bool) {
 	}
 	if !lpkg.toObfuscate() {
 		return "", false // we're not obfuscating this package
+	}
+	if skipExportedForGoMobile(lpkg, name) {
+		return "", false
 	}
 	if isToolchainNameDependency(path, name) {
 		return "", false
@@ -2185,7 +2203,16 @@ func (tf *transformer) transformLink(args []string) ([]string, error) {
 	}
 
 	// Strip debug information and symbol tables.
-	flags = append(flags, "-w", "-s")
+	//
+	// GARBLE_KEEP_SYMBOLS=1 opts out: keep DWARF (-w) and the symbol table
+	// (-s) so an unstripped, still name-obfuscated build can be produced for a
+	// separate debug-symbols artifact. Names in that output are the obfuscated
+	// ones and only decode via `garble -seed=<seed> reverse`. The shipping
+	// binary must be stripped afterward. Identifier obfuscation itself happens
+	// at compile time and is unaffected by this flag.
+	if os.Getenv("GARBLE_KEEP_SYMBOLS") != "1" {
+		flags = append(flags, "-w", "-s")
+	}
 
 	flags = flagSetValue(flags, "-importcfg", newImportCfg)
 
