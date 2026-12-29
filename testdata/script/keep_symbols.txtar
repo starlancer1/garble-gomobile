@@ -1,0 +1,28 @@
+# GARBLE_KEEP_SYMBOLS=1 keeps DWARF. The linker looks up runtime type and
+# field names that obfuscation would otherwise rewrite, so a build that
+# keeps symbols must still succeed and run.
+env GARBLE_KEEP_SYMBOLS=1
+exec garble build -o=main$exe .
+exec ./main$exe
+stdout '^keep-symbols-ok$'
+
+[!windows] [exec:readelf] exec readelf --section-headers main$exe
+[!windows] [exec:readelf] stdout 'debug_info'
+-- go.mod --
+module test/main
+
+go 1.27
+-- main.go --
+package main
+
+import "fmt"
+
+func main() {
+	m := map[string][]int{"a": {1, 2}}
+	ch := make(chan int, 1)
+	ch <- m["a"][0]
+	if <-ch != 1 {
+		panic("bad map or chan")
+	}
+	fmt.Println("keep-symbols-ok")
+}
