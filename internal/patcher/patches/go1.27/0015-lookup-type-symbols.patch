@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: GFVPN <gfvpn@localhost>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] look up obfuscated type symbols
+
+DWARF asks the linker for names such as type:runtime.eface. The symbol
+map stores runtime.eface, so keep the type: prefix on the obfuscated
+name Lookup tries next.
+---
+ cmd/internal/objabi/garble.go | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/cmd/internal/objabi/garble.go b/cmd/internal/objabi/garble.go
+--- a/cmd/internal/objabi/garble.go
++++ b/cmd/internal/objabi/garble.go
+@@ -149,15 +149,21 @@ func ObfuscatedSymbol(name string) string {
+ 	if len(symbolMap) == 0 && len(pathMap) == 0 {
+ 		return ""
+ 	}
++	// DWARF looks up type symbols as "type:" plus the Go name. The maps store
++	// the Go name, so keep the prefix on the obfuscated result.
++	prefix := ""
++	if rest, ok := strings.CutPrefix(name, "type:"); ok {
++		prefix, name = "type:", rest
++	}
+ 	if obfuscated := symbolMap[name]; obfuscated != "" {
+-		return obfuscated
++		return prefix + obfuscated
+ 	}
+ 	// Symbol names separate the package path from the declaration with a dot.
+ 	// Walk those separators from right to left and use map lookups rather than
+ 	// scanning every mapped package path on each linker lookup miss.
+ 	for dot := strings.LastIndexByte(name, '.'); dot >= 0; dot = strings.LastIndexByte(name[:dot], '.') {
+ 		if obfuscated := pathMap[name[:dot]]; obfuscated != "" {
+-			return obfuscated + name[dot:]
++			return prefix + obfuscated + name[dot:]
+ 		}
+ 	}
+ 	return ""
+-- 
+2.47.3

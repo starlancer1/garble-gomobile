@@ -631,6 +631,9 @@ func (tf *transformer) saveGoAsmNames() error {
 		nameMap[name+"__size"] = obfTypeName + "__size"
 		for field := range strct.Fields() {
 			obfFieldName := hashWithStruct(strct, field)
+			if keepDWARFPrototypeField(tf.pkg, strct, field.Name()) {
+				obfFieldName = field.Name()
+			}
 			if field.Embedded() {
 				// go_asm.h names an embedded field's offset constant after the
 				// type it embeds, not after the field object, so the constant
@@ -702,14 +705,55 @@ func isToolchainNameDependency(path, name string) bool {
 // mappedToolchainSymbols names declarations whose semantic identities the
 // patched tools recover even though their source names are obfuscated.
 var mappedToolchainSymbols = map[string][]string{
-	"internal/abi": {"EscapeNonString", "NoEscape", "FuncPCABI0", "FuncPCABIInternal"},
-	"reflect":      {"Value", "Method", "rtype", "interfaceType", "callMethod", "callReflect", "makeFuncStub", "methodValueCall"},
-	"structs":      {"HostLayout"},
-	"embed":        {"FS"},
-	"runtime":      {"getg"},
+	// DWARF looks these types up by their original names.
+	"internal/abi": {"EscapeNonString", "NoEscape", "FuncPCABI0", "FuncPCABIInternal",
+		"Type", "ArrayType", "ChanType", "FuncType", "MapType", "PtrType",
+		"SliceType", "StructType", "InterfaceType", "ITab", "Imethod"},
+	"internal/runtime/maps": {"Map", "table", "groupsReference"},
+	"reflect":               {"Value", "Method", "rtype", "interfaceType", "callMethod", "callReflect", "makeFuncStub", "methodValueCall"},
+	"structs":               {"HostLayout"},
+	"embed":                 {"FS"},
+	"runtime":               {"getg"},
 	// CalcStructSize recognizes the SIMD tag types by name to give the vector
 	// types their ABI layout, and an obfuscated comparison never matches.
 	"simd/archsimd": {"v128", "v256", "v512"},
+}
+
+// dwarfPrototypeFields are struct fields the linker looks up by original name
+// when GARBLE_KEEP_SYMBOLS=1 and it synthesizes DWARF for slices, maps, and
+// channels. Hashing them makes that lookup fail.
+var dwarfPrototypeFields = map[string]map[string]map[string]bool{
+	"runtime": {
+		"slice": {"array": true},
+		"sudog": {"elem": true},
+		"waitq": {"first": true, "last": true},
+		"hchan": {"recvq": true, "sendq": true},
+	},
+	"internal/runtime/maps": {
+		"groupsReference": {"data": true},
+		"table":           {"groups": true},
+		"Map":             {"dirPtr": true},
+	},
+}
+
+func keepDWARFPrototypeField(pkg *types.Package, strct *types.Struct, field string) bool {
+	if os.Getenv("GARBLE_KEEP_SYMBOLS") != "1" {
+		return false
+	}
+	for typeName, fields := range dwarfPrototypeFields[pkg.Path()] {
+		if !fields[field] {
+			continue
+		}
+		obj := pkg.Scope().Lookup(typeName)
+		tn, ok := obj.(*types.TypeName)
+		if !ok {
+			continue
+		}
+		if st, ok := tn.Type().Underlying().(*types.Struct); ok && st == strct {
+			return true
+		}
+	}
+	return false
 }
 
 // obfuscatedPackageObjectName is the shared package-level naming rule used by
@@ -1937,6 +1981,9 @@ func (tf *transformer) obfuscatedObjectName(obj types.Object) (string, bool) {
 			strct := tf.fieldToStruct[originObj]
 			if strct == nil {
 				panic("could not find struct for field " + name)
+			}
+			if keepDWARFPrototypeField(pkg, strct, name) {
+				return "", false
 			}
 			newName := hashWithStruct(strct, originObj)
 			if flagDebug { // TODO(mvdan): remove once https://go.dev/issue/53465 if fixed

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: GFVPN <gfvpn@localhost>
+Date: Tue, 29 Dec 2026 00:00:00 +0000
+Subject: [PATCH] register DWARF prototypes by original name
+
+prototypedies is keyed by names such as type:runtime.stringStructDWARF.
+After obfuscation the type symbol has a different name, so record the
+DIE under the original key as well.
+---
+ cmd/link/internal/ld/dwarf.go | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/cmd/link/internal/ld/dwarf.go b/cmd/link/internal/ld/dwarf.go
+--- a/cmd/link/internal/ld/dwarf.go
++++ b/cmd/link/internal/ld/dwarf.go
+@@ -725,6 +725,15 @@ func (d *dwctxt) newtype(gotype loader.Sym) *dwarf.DWDie {
+ 
+ 	if _, ok := prototypedies[sn]; ok {
+ 		prototypedies[sn] = die
++	} else if strings.HasPrefix(sn, "type:") {
++		// prototypedies is keyed by the original type name; the symbol
++		// itself carries the obfuscated name.
++		orig := "type:" + loader.TranslateGarbleBuiltinName(sn[len("type:"):])
++		if orig != sn {
++			if _, ok := prototypedies[orig]; ok {
++				prototypedies[orig] = die
++			}
++		}
+ 	}
+ 
+ 	if typedefdie != nil {
+-- 
+2.47.3
